@@ -9,7 +9,12 @@ export function saveSettings(settings) {
   return chrome.storage.sync.set(settings);
 }
 
-export function isOnSite(url, site) {
-  const host = URL.parse(url ?? "")?.hostname ?? "";
+export function isOnSite(tab, site) {
+  const host = URL.parse(tabUrl(tab))?.hostname ?? "";
   return site.domains.some(domain => host === domain || host.endsWith("." + domain));
+}
+
+// Falls back to the address the tab is loading, because a tab that hasn't loaded yet has an empty url.
+export function tabUrl(tab) {
+  return tab.url || tab.pendingUrl || "";
 }

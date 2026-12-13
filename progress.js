@@ -53,7 +53,7 @@ function formatShort(milliseconds) {
   return seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`;
 }
 
-function formatDuration(milliseconds) {
+export function formatDuration(milliseconds) {
   const seconds = Math.ceil(milliseconds / 1000);
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }

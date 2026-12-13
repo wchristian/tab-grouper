@@ -1,10 +1,14 @@
 // Options page: the sites whose tabs get a group of their own, with suggestions for more taken from
-// the domains that have several tabs open, and the names of other groups to keep.
+// the domains that have several tabs open, the names of other groups to keep, and what the last runs
+// did.
 
-import { loadSettings, saveSettings, isOnSite } from "./settings.js";
+import { loadSettings, saveSettings, isOnSite, tabUrl } from "./settings.js";
+import { loadRuns } from "./runlog.js";
+import { formatDuration } from "./progress.js";
 import { getDomain, getDomainWithoutSuffix } from "./lib/tldts.esm.min.js";
 
 const colors = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
+const relativeFormat = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const settings = await loadSettings();
 const { sites, keptGroups } = settings;
 document.getElementById("add").onclick = () => addSite();
@@ -15,6 +19,10 @@ document.getElementById("keep-form").onsubmit = event => {
   input.value = "";
 };
 await render();
+await renderRuns();
+chrome.storage.local.onChanged.addListener(changes => {
+  if (changes.runs) renderRuns();
+});
 
 async function render() {
   document.getElementById("sites").replaceChildren(...sites.map(siteRow));
@@ -77,8 +85,8 @@ async function renameSite(site, input) {
 async function suggestDomains() {
   const counts = new Map();
   for (const tab of await chrome.tabs.query({})) {
-    const url = URL.parse(tab.url ?? "");
-    if (!url || !/^https?:$/.test(url.protocol) || sites.some(site => isOnSite(tab.url, site))) continue;
+    const url = URL.parse(tabUrl(tab));
+    if (!url || !/^https?:$/.test(url.protocol) || sites.some(site => isOnSite(tab, site))) continue;
     const domain = getDomain(url.hostname) ?? url.hostname;
     counts.set(domain, (counts.get(domain) ?? 0) + 1);
   }
@@ -111,4 +119,43 @@ async function keepGroup(name) {
   keptGroups.push(name);
   await saveSettings(settings);
   await render();
+}
+
+async function renderRuns() {
+  const runs = await loadRuns();
+  document.getElementById("runs").replaceChildren(...runs.map(runItem));
+  document.getElementById("no-runs").hidden = runs.length > 0;
+}
+
+function runItem(run) {
+  const started = element("span", { textContent: relativeTime(run.started), title: fullTime(run.started) });
+  const status = run.finished
+    ? `finished after ${formatDuration(run.finished - run.started)}`
+    : "didn't finish: it's still running, or Chrome stopped it";
+  const passes = run.passes.map((pass, index) => element("li", {}, `Pass ${index + 1}: ${describePass(pass)}`));
+  const failures = Object.entries(run.failures).map(([message, count]) =>
+    element("li", {}, `Failed ${plural(count, "time")}: ${message}`));
+  return element("li", {}, started, `, ${status}`, element("ul", {}, ...passes, ...failures));
+}
+
+function relativeTime(timestamp) {
+  const seconds = (timestamp - Date.now()) / 1000;
+  for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60]]) {
+    if (Math.abs(seconds) >= size) return relativeFormat.format(Math.round(seconds / size), unit);
+  }
+  return relativeFormat.format(Math.round(seconds), "second");
+}
+
+function fullTime(timestamp) {
+  return new Date(timestamp).toLocaleString([], { dateStyle: "medium", timeStyle: "medium", hourCycle: "h23" });
+}
+
+function describePass({ tabs, groups, unloaded, jobs }) {
+  const seen = `saw ${plural(tabs, "tab")} and ${plural(groups, "group")}` + (unloaded ? `, ${unloaded} not loaded yet` : "");
+  const work = jobs.map(job => `${job.action} ${job.title ? `"${job.title}"` : "an unnamed group"} (${plural(job.tabs, "tab")})`);
+  return `${seen}; ${work.length ? work.join(", ") : "nothing to change"}`;
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }

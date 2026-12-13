@@ -5,10 +5,14 @@
 // Changes only a few tabs per call and pauses between calls, showing its progress on the button,
 // because moving hundreds of tabs in one call freezes Chrome until it is done.
 
-import { loadSettings, isOnSite } from "./settings.js";
+import { loadSettings, isOnSite, tabUrl } from "./settings.js";
 import { showIdle, startProgress } from "./progress.js";
+import { startRunLog } from "./runlog.js";
 
 const tabsPerStep = 5;
+// Plans again after each pass and runs what is left, because tabs that Chrome was still restoring when
+// the plan was made, such as those of a group just reopened, are missing from it.
+const maxPasses = 3;
 // Keeps this flag in a variable, not in chrome.storage.session, because it has to end with the run:
 // if Chrome stops the service worker halfway, a stored flag would block every later click.
 let running = false;
@@ -29,14 +33,23 @@ chrome.action.onClicked.addListener(async clickedTab => {
 });
 
 async function groupTabs(settings, clickedTab) {
-  const windowId = clickedTab.windowId;
-  const jobs = await planJobs(settings, windowId);
-  const progress = startProgress(jobs.reduce((sum, job) => sum + job.tabIds.length, 0));
-  for (const job of jobs) await runJob(job, windowId, progress);
+  const run = { windowId: clickedTab.windowId, log: await startRunLog() };
+  let plan = await planJobs(settings, run.windowId);
+  run.progress = startProgress(countTabs(plan.jobs));
+  for (let pass = 1; ; pass++) {
+    await run.log.pass(describePlan(plan));
+    for (const job of plan.jobs) await runJob(job, run);
+    if (pass === maxPasses) break;
+    plan = await planJobs(settings, run.windowId);
+    const tabsLeft = countTabs(plan.jobs);
+    if (!tabsLeft) break;
+    run.progress.addWork(tabsLeft);
+  }
   // Switches back to the clicked tab, because a tab that was active in another window stays active
   // when it moves into this one.
-  await paced(() => chrome.tabs.update(clickedTab.id, { active: true }));
-  await collapseGroups(progress);
+  await paced(run, () => chrome.tabs.update(clickedTab.id, { active: true }));
+  await collapseGroups(run);
+  await run.log.finish();
 }
 
 // Lists, for each site and for each kept name that several groups share, the group to gather into and
@@ -60,7 +73,7 @@ async function planJobs({ sites, keptGroups }, windowId) {
   const jobs = sites.map(site => {
     const siteGroups = groupsTitled(site.name);
     const target = siteGroups.find(group => group.windowId === windowId);
-    const belongs = tab => isOnSite(tab.url, site) || siteGroups.some(group => group.id === tab.groupId);
+    const belongs = tab => isOnSite(tab, site) || siteGroups.some(group => group.id === tab.groupId);
     return { title: site.name, color: site.color, toEnd: true, target, tabIds: tabIdsOutside(target, belongs) };
   });
   const siteNames = new Set(sites.map(site => site.name));
@@ -70,16 +83,27 @@ async function planJobs({ sites, keptGroups }, windowId) {
     const sameGroups = groupsTitled(title);
     const belongs = tab => sameGroups.some(group => group.id === tab.groupId);
     if (!keptNames.has(title)) {
-      jobs.push({ dissolve: true, tabIds: tabIdsOutside(undefined, belongs) });
+      jobs.push({ title, dissolve: true, tabIds: tabIdsOutside(undefined, belongs) });
     } else if (sameGroups.length > 1) {
       const target = sameGroups.find(group => group.windowId === windowId) ?? sameGroups[0];
       jobs.push({ title, color: target.color, target, tabIds: tabIdsOutside(target, belongs) });
     }
   }
-  return jobs;
+  const unloaded = tabs.filter(tab => !tab.url && tabUrl(tab)).length;
+  return { jobs, seen: { tabs: tabs.length, groups: groups.length, unloaded } };
 }
 
-async function runJob(job, windowId, progress) {
+function countTabs(jobs) {
+  return jobs.reduce((sum, job) => sum + job.tabIds.length, 0);
+}
+
+function describePlan({ jobs, seen }) {
+  const busyJobs = jobs.filter(job => job.tabIds.length);
+  return { ...seen, jobs: busyJobs.map(job => ({ action: job.dissolve ? "dissolve" : "gather", title: job.title, tabs: job.tabIds.length })) };
+}
+
+async function runJob(job, run) {
+  const windowId = run.windowId;
   let groupId = job.target?.id;
   const addToGroup = tabIds =>
     chrome.tabs.group(groupId === undefined ? { tabIds, createProperties: { windowId } } : { groupId, tabIds });
@@ -96,12 +120,12 @@ async function runJob(job, windowId, progress) {
   const change = job.dissolve ? tabIds => chrome.tabs.ungroup(tabIds) : gather;
   for (let start = 0; start < job.tabIds.length; start += tabsPerStep) {
     const tabIds = job.tabIds.slice(start, start + tabsPerStep);
-    await paced(() => changeTabs(tabIds, change));
-    await progress.advance(tabIds.length);
+    await paced(run, () => changeTabs(run, tabIds, change));
+    await run.progress.advance(tabIds.length);
   }
   if (job.dissolve || groupId === undefined) return;
-  await paced(() => chrome.tabGroups.update(groupId, { title: job.title, color: job.color }));
-  if (job.toEnd) await paced(() => chrome.tabGroups.move(groupId, { windowId, index: -1 }));
+  await paced(run, () => chrome.tabGroups.update(groupId, { title: job.title, color: job.color }));
+  if (job.toEnd) await paced(run, () => chrome.tabGroups.move(groupId, { windowId, index: -1 }));
 }
 
 async function groupExists(groupId) {
@@ -119,12 +143,13 @@ async function groupExists(groupId) {
 // Pauses after each change for twice as long as it took, at least 100 ms, so that Chrome gets time
 // to redraw and handle input between changes. The pause stays below 5 s, because Chrome stops the
 // service worker after 30 s without an extension API call, which would end the run halfway.
-async function paced(change) {
+async function paced(run, change) {
   const start = performance.now();
   try {
     await change();
   } catch (error) {
     console.warn("Could not make a change:", error);
+    await run.log.failure(error);
   }
   const took = performance.now() - start;
   await new Promise(resolve => setTimeout(resolve, Math.min(5000, Math.max(100, 2 * took))));
@@ -132,7 +157,7 @@ async function paced(change) {
 
 // Retries one tab at a time when a call fails, because a single tab that was closed after the plan
 // was made fails the whole call.
-async function changeTabs(tabIds, change) {
+async function changeTabs(run, tabIds, change) {
   try {
     await change(tabIds);
   } catch {
@@ -141,6 +166,7 @@ async function changeTabs(tabIds, change) {
         await change([tabId]);
       } catch (error) {
         console.warn(`Could not change tab ${tabId}:`, error);
+        await run.log.failure(error);
       }
     }
   }
@@ -148,12 +174,12 @@ async function changeTabs(tabIds, change) {
 
 // Leaves the groups of active tabs open, because collapsing one makes Chrome switch to another tab,
 // or open a new one when every tab of the window is grouped.
-async function collapseGroups(progress) {
+async function collapseGroups(run) {
   const activeGroupIds = new Set((await chrome.tabs.query({ active: true })).map(tab => tab.groupId));
   const groups = (await chrome.tabGroups.query({ collapsed: false })).filter(group => !activeGroupIds.has(group.id));
-  progress.addWork(groups.length);
+  run.progress.addWork(groups.length);
   for (const group of groups) {
-    await paced(() => chrome.tabGroups.update(group.id, { collapsed: true }));
-    await progress.advance(1);
+    await paced(run, () => chrome.tabGroups.update(group.id, { collapsed: true }));
+    await run.progress.advance(1);
   }
 }

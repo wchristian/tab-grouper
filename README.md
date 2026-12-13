@@ -11,6 +11,10 @@ Pinned tabs stay where they are. Tabs move a few at a time, with pauses in betwe
 
 Sites are set up in the extension's options, which the first click opens. Each site has a group name, a color, and domains, which include their subdomains. The options page suggests domains that have at least two tabs open. Renaming a site there also renames its existing groups. The groups to keep are set up there by name, too, and the page lists the other groups that are open, each with a button to keep it.
 
+## Closed Groups
+
+Chrome doesn't let extensions see groups closed with "Close group", which it keeps as saved groups, so a click leaves them and their tabs alone. To include one, reopen it before clicking. Once open, it's handled like any other group, so a group whose name is neither a site's nor kept gets dissolved; add its name to the kept groups first if it should stay. A closed group with a site's name stays separate from the open group the click builds, and Chrome then shows both; reopening it first lets the click merge them.
+
 ## Installing
 
 1. Open `chrome://extensions` and turn on "Developer mode".

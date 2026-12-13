@@ -3,12 +3,13 @@
 A Chrome extension. A click on its toolbar button:
 
 - gathers the tabs of each site you've set up from all windows into one group per site in the current window, at its end,
-- merges other tab groups that have the same name, into the one in the current window where there is one,
+- merges groups you keep that have the same name, into the one in the current window where there is one,
+- dissolves all other groups, unnamed ones included, so that their tabs become loose tabs where they are,
 - collapses all groups, except those that hold a window's active tab.
 
 Pinned tabs stay where they are. Tabs move a few at a time, with pauses in between, so that Chrome stays responsive. Meanwhile the button's icon fills up as a pie chart, its badge shows the time left, and its tooltip shows the counts and the expected finish. A second click while it runs does nothing.
 
-Sites are set up in the extension's options, which the first click opens. Each site has a group name, a color, and domains, which include their subdomains. The options page suggests domains that have at least two tabs open. Renaming a site there also renames its existing groups.
+Sites are set up in the extension's options, which the first click opens. Each site has a group name, a color, and domains, which include their subdomains. The options page suggests domains that have at least two tabs open. Renaming a site there also renames its existing groups. The groups to keep are set up there by name, too, and the page lists the other groups that are open, each with a button to keep it.
 
 ## Installing
 

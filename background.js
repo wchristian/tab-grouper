@@ -61,7 +61,7 @@ async function planJobs({ sites, keptGroups }, windowId) {
     const siteGroups = groupsTitled(site.name);
     const target = siteGroups.find(group => group.windowId === windowId);
     const belongs = tab => isOnSite(tab.url, site) || siteGroups.some(group => group.id === tab.groupId);
-    return { site, target, tabIds: tabIdsOutside(target, belongs) };
+    return { title: site.name, color: site.color, toEnd: true, target, tabIds: tabIdsOutside(target, belongs) };
   });
   const siteNames = new Set(sites.map(site => site.name));
   const keptNames = new Set(keptGroups);
@@ -73,7 +73,7 @@ async function planJobs({ sites, keptGroups }, windowId) {
       jobs.push({ dissolve: true, tabIds: tabIdsOutside(undefined, belongs) });
     } else if (sameGroups.length > 1) {
       const target = sameGroups.find(group => group.windowId === windowId) ?? sameGroups[0];
-      jobs.push({ target, tabIds: tabIdsOutside(target, belongs) });
+      jobs.push({ title, color: target.color, target, tabIds: tabIdsOutside(target, belongs) });
     }
   }
   return jobs;
@@ -81,17 +81,36 @@ async function planJobs({ sites, keptGroups }, windowId) {
 
 async function runJob(job, windowId, progress) {
   let groupId = job.target?.id;
-  const change = job.dissolve ? tabIds => chrome.tabs.ungroup(tabIds) : async tabIds => {
-    groupId = await chrome.tabs.group(groupId === undefined ? { tabIds, createProperties: { windowId } } : { groupId, tabIds });
+  const addToGroup = tabIds =>
+    chrome.tabs.group(groupId === undefined ? { tabIds, createProperties: { windowId } } : { groupId, tabIds });
+  // Starts a new group when the one being gathered into was closed or ungrouped during the run.
+  const gather = async tabIds => {
+    try {
+      groupId = await addToGroup(tabIds);
+    } catch (error) {
+      if (groupId === undefined || await groupExists(groupId)) throw error;
+      groupId = undefined;
+      groupId = await addToGroup(tabIds);
+    }
   };
+  const change = job.dissolve ? tabIds => chrome.tabs.ungroup(tabIds) : gather;
   for (let start = 0; start < job.tabIds.length; start += tabsPerStep) {
     const tabIds = job.tabIds.slice(start, start + tabsPerStep);
     await paced(() => changeTabs(tabIds, change));
     await progress.advance(tabIds.length);
   }
-  if (!job.site || groupId === undefined) return;
-  await paced(() => chrome.tabGroups.update(groupId, { title: job.site.name, color: job.site.color }));
-  await paced(() => chrome.tabGroups.move(groupId, { windowId, index: -1 }));
+  if (job.dissolve || groupId === undefined) return;
+  await paced(() => chrome.tabGroups.update(groupId, { title: job.title, color: job.color }));
+  if (job.toEnd) await paced(() => chrome.tabGroups.move(groupId, { windowId, index: -1 }));
+}
+
+async function groupExists(groupId) {
+  try {
+    await chrome.tabGroups.get(groupId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Logs a failed change instead of ending the run, because a tab or group can be closed by the user

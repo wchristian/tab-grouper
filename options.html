@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tab Grouper Options</title>
+<style>
+  body { font-family: system-ui, sans-serif; min-width: 36em; }
+  p { text-align: justify; hyphens: auto; max-width: 75ch; }
+  th { text-align: left; }
+  td input[name=domains] { width: 20em; }
+</style>
+</head>
+<body>
+<h1>Tab Grouper</h1>
+
+<h2>Sites</h2>
+<p>Each site gets a tab group with its name. Its domains include their subdomains, so <code>google.com</code> also covers <code>mail.google.com</code>.</p>
+<table>
+  <thead><tr><th>Group Name</th><th>Domains</th><th>Color</th><th></th></tr></thead>
+  <tbody id="sites"></tbody>
+</table>
+<p id="no-sites">No sites yet. Add one from the suggestions below.</p>
+<button id="add" type="button">Add Empty Site</button>
+
+<h2>Suggestions</h2>
+<p>Domains with at least two open tabs that none of the sites above covers.</p>
+<ul id="suggestions"></ul>
+<p id="no-suggestions">Nothing to suggest right now.</p>
+
+<script type="module" src="options.js"></script>
+</body>
+</html>

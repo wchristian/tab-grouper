@@ -1,0 +1,21 @@
+# Tab Grouper
+
+A Chrome extension. A click on its toolbar button:
+
+- gathers the tabs of each site you've set up from all windows into one group per site in the current window, at its end,
+- merges other tab groups that have the same name, into the one in the current window where there is one,
+- collapses all groups, except those that hold a window's active tab.
+
+Pinned tabs stay where they are.
+
+Sites are set up in the extension's options, which the first click opens. Each site has a group name, a color, and domains, which include their subdomains. The options page suggests domains that have at least two tabs open. Renaming a site there also renames its existing groups.
+
+## Installing
+
+1. Open `chrome://extensions` and turn on "Developer mode".
+2. Click "Load unpacked" and choose this folder.
+3. Pin the extension to the toolbar. A keyboard shortcut can be set at `chrome://extensions/shortcuts`.
+
+## Bundled code
+
+`lib/tldts.esm.min.js` is [tldts](https://github.com/remusao/tldts) 7.6.8 (MIT, see `lib/tldts.LICENSE`), the single-file ES module build from its npm package. The suggestions use it to find a host's registrable domain, such as `bbc.co.uk` for `news.bbc.co.uk`.

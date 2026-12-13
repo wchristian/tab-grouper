@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Grouper",
+  "version": "1.0",
+  "description": "Gathers the tabs of chosen sites from all windows into one group each, merges groups with the same name, and collapses groups.",
+  "permissions": ["tabs", "tabGroups", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Group tabs" },
+  "options_ui": { "page": "options.html" }
+}

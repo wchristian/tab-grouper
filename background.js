@@ -1,52 +1,124 @@
 // On a click on the toolbar button: gathers each site's tabs from all windows into one group in the
 // clicked window, merges other groups that share a name, and collapses the groups. Opens the options
 // page instead while no sites are set up.
+//
+// Moves only a few tabs per call and pauses between calls, showing its progress on the button,
+// because moving hundreds of tabs in one call freezes Chrome until it is done.
 
 import { loadSites, isOnSite } from "./sites.js";
+import { showIdle, startProgress } from "./progress.js";
+
+const tabsPerStep = 5;
+let running = false;
+
+showIdle();
 
 chrome.action.onClicked.addListener(async clickedTab => {
-  const windowId = clickedTab.windowId;
+  if (running) return;
   const sites = await loadSites();
   if (!sites.length) return chrome.runtime.openOptionsPage();
-  const tabs = await chrome.tabs.query({ pinned: false, windowType: "normal" });
-  for (const site of sites) {
-    const siteTabIds = tabs.filter(tab => isOnSite(tab.url, site)).map(tab => tab.id);
-    const groupId = await mergeGroups(site.name, siteTabIds, windowId);
-    if (groupId === undefined) continue;
-    await chrome.tabGroups.update(groupId, { title: site.name, color: site.color });
-    await chrome.tabGroups.move(groupId, { windowId, index: -1 });
+  running = true;
+  try {
+    await groupTabs(sites, clickedTab);
+  } finally {
+    running = false;
+    await showIdle();
   }
-  const siteNames = new Set(sites.map(site => site.name));
-  const otherTitles = new Set((await chrome.tabGroups.query({})).map(group => group.title));
-  for (const title of otherTitles) {
-    if (title && !siteNames.has(title)) await mergeGroups(title, [], windowId);
-  }
+});
+
+async function groupTabs(sites, clickedTab) {
+  const windowId = clickedTab.windowId;
+  const jobs = await planJobs(sites, windowId);
+  const progress = startProgress(jobs.reduce((sum, job) => sum + job.tabIds.length, 0));
+  for (const job of jobs) await runJob(job, windowId, progress);
   // Switches back to the clicked tab, because a tab that was active in another window stays active
   // when it moves into this one.
   await chrome.tabs.update(clickedTab.id, { active: true });
-  await collapseGroups();
-});
+  await collapseGroups(progress);
+}
 
-// Puts the tabs of all groups with this title, and the given tabs, into one group: the group in the
-// given window if there is one, otherwise any of them, otherwise a new one in that window.
-// Returns its id, or undefined when there is nothing to group.
-async function mergeGroups(title, tabIds, windowId) {
+// Lists, for each site and for each name that several groups share, the group to gather into and the
+// tabs that aren't in it yet. A site's group is always the one in the clicked window, so that its
+// tabs move there a few at a time instead of the whole group in one call.
+async function planJobs(sites, windowId) {
+  const tabs = await chrome.tabs.query({ pinned: false, windowType: "normal" });
   // Filters by title here, because tabGroups.query treats its title as a pattern.
-  const groups = (await chrome.tabGroups.query({})).filter(group => group.title === title);
-  const target = groups.find(group => group.windowId === windowId) ?? groups[0];
-  for (const group of groups) {
-    if (group === target) continue;
-    tabIds.push(...(await chrome.tabs.query({ groupId: group.id })).map(tab => tab.id));
+  const groups = await chrome.tabGroups.query({});
+  const groupsTitled = title => groups.filter(group => group.title === title);
+  // Gives each tab to the first job it belongs to, so that a site tab in a group whose name several
+  // groups share doesn't move into the site's group and then back.
+  const claimed = new Set();
+  const tabIdsOutside = (target, belongs) => {
+    const ownTabs = tabs.filter(tab => !claimed.has(tab.id) && belongs(tab));
+    for (const tab of ownTabs) claimed.add(tab.id);
+    return ownTabs.filter(tab => tab.groupId !== target?.id).map(tab => tab.id);
+  };
+
+  const jobs = sites.map(site => {
+    const siteGroups = groupsTitled(site.name);
+    const target = siteGroups.find(group => group.windowId === windowId);
+    const belongs = tab => isOnSite(tab.url, site) || siteGroups.some(group => group.id === tab.groupId);
+    return { site, target, tabIds: tabIdsOutside(target, belongs) };
+  });
+  const siteNames = new Set(sites.map(site => site.name));
+  for (const title of new Set(groups.map(group => group.title))) {
+    const sameGroups = groupsTitled(title);
+    if (!title || siteNames.has(title) || sameGroups.length < 2) continue;
+    const target = sameGroups.find(group => group.windowId === windowId) ?? sameGroups[0];
+    const belongs = tab => sameGroups.some(group => group.id === tab.groupId);
+    jobs.push({ target, tabIds: tabIdsOutside(target, belongs) });
   }
-  if (!tabIds.length) return target?.id;
-  return chrome.tabs.group(target ? { groupId: target.id, tabIds } : { tabIds, createProperties: { windowId } });
+  return jobs;
+}
+
+async function runJob(job, windowId, progress) {
+  let groupId = job.target?.id;
+  for (let start = 0; start < job.tabIds.length; start += tabsPerStep) {
+    const tabIds = job.tabIds.slice(start, start + tabsPerStep);
+    groupId = await paced(() => addToGroup(tabIds, groupId, windowId));
+    await progress.advance(tabIds.length);
+  }
+  if (!job.site || groupId === undefined) return;
+  await paced(() => chrome.tabGroups.update(groupId, { title: job.site.name, color: job.site.color }));
+  await paced(() => chrome.tabGroups.move(groupId, { windowId, index: -1 }));
+}
+
+// Pauses after each change for twice as long as it took, and at least 100 ms, so that Chrome gets
+// time to redraw and handle input between changes.
+async function paced(change) {
+  const start = performance.now();
+  const result = await change();
+  const took = performance.now() - start;
+  await new Promise(resolve => setTimeout(resolve, Math.max(100, 2 * took)));
+  return result;
+}
+
+// Retries one tab at a time when a call fails, because a single tab that was closed after the plan
+// was made fails the whole call.
+async function addToGroup(tabIds, groupId, windowId) {
+  const options = ids => groupId === undefined ? { tabIds: ids, createProperties: { windowId } } : { groupId, tabIds: ids };
+  try {
+    return await chrome.tabs.group(options(tabIds));
+  } catch {
+    for (const tabId of tabIds) {
+      try {
+        groupId = await chrome.tabs.group(options([tabId]));
+      } catch (error) {
+        console.warn(`Could not group tab ${tabId}:`, error);
+      }
+    }
+    return groupId;
+  }
 }
 
 // Leaves the groups of active tabs open, because collapsing one makes Chrome switch to another tab,
 // or open a new one when every tab of the window is grouped.
-async function collapseGroups() {
+async function collapseGroups(progress) {
   const activeGroupIds = new Set((await chrome.tabs.query({ active: true })).map(tab => tab.groupId));
-  for (const group of await chrome.tabGroups.query({ collapsed: false })) {
-    if (!activeGroupIds.has(group.id)) await chrome.tabGroups.update(group.id, { collapsed: true });
+  const groups = (await chrome.tabGroups.query({ collapsed: false })).filter(group => !activeGroupIds.has(group.id));
+  progress.addWork(groups.length);
+  for (const group of groups) {
+    await paced(() => chrome.tabGroups.update(group.id, { collapsed: true }));
+    await progress.advance(1);
   }
 }

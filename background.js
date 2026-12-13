@@ -9,16 +9,18 @@ import { loadSettings, isOnSite } from "./settings.js";
 import { showIdle, startProgress } from "./progress.js";
 
 const tabsPerStep = 5;
+// Keeps this flag in a variable, not in chrome.storage.session, because it has to end with the run:
+// if Chrome stops the service worker halfway, a stored flag would block every later click.
 let running = false;
 
 showIdle();
 
 chrome.action.onClicked.addListener(async clickedTab => {
   if (running) return;
-  const settings = await loadSettings();
-  if (!settings.sites.length) return chrome.runtime.openOptionsPage();
   running = true;
   try {
+    const settings = await loadSettings();
+    if (!settings.sites.length) return chrome.runtime.openOptionsPage();
     await groupTabs(settings, clickedTab);
   } finally {
     running = false;
@@ -33,7 +35,7 @@ async function groupTabs(settings, clickedTab) {
   for (const job of jobs) await runJob(job, windowId, progress);
   // Switches back to the clicked tab, because a tab that was active in another window stays active
   // when it moves into this one.
-  await chrome.tabs.update(clickedTab.id, { active: true });
+  await paced(() => chrome.tabs.update(clickedTab.id, { active: true }));
   await collapseGroups(progress);
 }
 
@@ -92,14 +94,21 @@ async function runJob(job, windowId, progress) {
   await paced(() => chrome.tabGroups.move(groupId, { windowId, index: -1 }));
 }
 
-// Pauses after each change for twice as long as it took, and at least 100 ms, so that Chrome gets
-// time to redraw and handle input between changes.
+// Logs a failed change instead of ending the run, because a tab or group can be closed by the user
+// after the plan was made.
+//
+// Pauses after each change for twice as long as it took, at least 100 ms, so that Chrome gets time
+// to redraw and handle input between changes. The pause stays below 5 s, because Chrome stops the
+// service worker after 30 s without an extension API call, which would end the run halfway.
 async function paced(change) {
   const start = performance.now();
-  const result = await change();
+  try {
+    await change();
+  } catch (error) {
+    console.warn("Could not make a change:", error);
+  }
   const took = performance.now() - start;
-  await new Promise(resolve => setTimeout(resolve, Math.max(100, 2 * took)));
-  return result;
+  await new Promise(resolve => setTimeout(resolve, Math.min(5000, Math.max(100, 2 * took))));
 }
 
 // Retries one tab at a time when a call fails, because a single tab that was closed after the plan
